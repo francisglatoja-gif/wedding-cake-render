@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="tl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Cartoon short - render sa phone</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:#15121c;color:#f3eefb;font:16px/1.45 system-ui,sans-serif;padding:14px;max-width:560px;margin-inline:auto}
+h1{font-size:19px;margin:4px 0 2px}
+p{margin:6px 0;color:#c9bfdc}
+.card{background:#211c2c;border-radius:14px;padding:12px;margin:10px 0}
+#view{width:100%;background:#000;border-radius:10px;aspect-ratio:9/16;max-height:60vh;object-fit:contain;display:block;margin:0 auto}
+button,.btn{display:block;width:100%;border:0;border-radius:12px;padding:14px;font:600 17px system-ui;background:#ff8a3d;color:#1b1206;margin:8px 0;text-align:center;text-decoration:none}
+button.alt,.btn.alt{background:#3a3150;color:#f3eefb}
+button:disabled{opacity:.45}
+label{display:block;margin:6px 0}
+select{width:100%;padding:10px;border-radius:10px;border:0;background:#3a3150;color:#fff;font-size:16px}
+progress{width:100%;height:14px}
+#log{font:13px/1.4 ui-monospace,monospace;color:#9fe3b0;white-space:pre-wrap;min-height:2.6em}
+.err{color:#ff9a9a}
+video{width:100%;border-radius:10px;background:#000;max-height:60vh}
+</style></head><body>
+<h1>Render ng cartoon short dito mismo sa phone</h1>
+<p>Ginagamit ang GPU ng phone mo at ine-encode ang MP4 (H.264 + audio) dito. Walang upload sa kahit saan.</p>
+<div class="card"><canvas id="c" width="720" height="1280" style="display:none"></canvas><canvas id="view" width="270" height="480"></canvas></div>
+<div class="card" id="setup">
+  <label>Kalidad
+    <select id="q">
+      <option value="720">720 x 1280 - mabilis, magaan sa phone</option>
+      <option value="1080">1080 x 1920 - pinakamalinaw, mas mabagal at mainit</option>
+    </select></label>
+  <button id="go">Simulan ang render</button>
+  <p>Bago magsimula: i-charge ang phone, ilagay ang brightness sa mababa, at <b>huwag lumipat ng app o patayin ang screen</b> habang nagre-render. Kapag nilipat, pwedeng huminto ang browser.</p>
+</div>
+<div class="card" id="run" hidden>
+  <progress id="bar" value="0" max="1"></progress>
+  <div id="log"></div>
+  <button class="alt" id="stop">Ihinto</button>
+</div>
+<div class="card" id="done" hidden>
+  <video id="out" controls playsinline></video>
+  <button id="share">I-save / I-share ang video</button>
+  <a class="btn alt" id="dl" download="short.mp4">I-download ang MP4</a>
+</div>
+<div id="msg" class="err"></div>
+<script type="module">
+import * as MB from './lib/mediabunny.min.mjs';
+const $ = (id) => document.getElementById(id);
+const qs = new URLSearchParams(location.search);
+const log = (t, cls) => { $('log').textContent = t; $('log').className = cls || ''; };
+const fail = (t) => { $('msg').textContent = t; console.log('FAIL ' + t); window.__result = { ok: false, error: t }; };
+let stop = false, wake = null;
+
+// mode.txt: '3d' (three.js, kailangan ng WebGL2) o '2d' (Canvas2D, walang WebGL)
+const MODE = (await fetch('mode.txt').then((r) => (r.ok ? r.text() : '3d')).catch(() => '3d')).trim();
+// 1. Kaya ba ng device?
+function checkDevice() {
+  if (MODE === '2d') return ('VideoEncoder' in window) ? null : 'Walang WebCodecs (VideoEncoder) ang browser na ito. Gumamit ng bagong Chrome o Safari.';
+  const c = document.createElement('canvas'); const gl = c.getContext('webgl2');
+  if (!gl) return 'Walang WebGL2 ang browser na ito. Gumamit ng Chrome (Android) o Safari 16.4+ (iPhone).';
+  if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float'))
+    return 'Hindi kayang mag-render ng float textures ang GPU ng phone na ito, kaya hindi gagana ang depth pass. I-render ito sa cloud o sa mas bagong phone.';
+  if (!('VideoEncoder' in window)) return 'Walang WebCodecs (VideoEncoder) ang browser na ito. Gumamit ng bagong Chrome o Safari.';
+  return null;
+}
+const bad = checkDevice();
+if (bad) { fail(bad); $('go').disabled = true; }
+
+// 2. Render
+async function run() {
+  stop = false; $('setup').hidden = true; $('run').hidden = false; $('done').hidden = true; $('msg').textContent = '';
+  const H = +($('q').value), Hh = qs.get('h') ? +qs.get('h') : (H === 1080 ? 1920 : 1280), W = qs.get('w') ? +qs.get('w') : H;
+  window.RENDER_W = W; window.RENDER_H = Hh; window.RENDER_SAMPLES = qs.get('msaa') ? +qs.get('msaa') : (W >= 1080 ? 4 : 4);
+  try { wake = await navigator.wakeLock?.request('screen'); } catch (e) {}
+  log('Nilo-load ang engine...');
+  const canvas = $('c'); canvas.width = W; canvas.height = Hh;
+  await import('./main.js');
+  for (let i = 0; i < 600 && !window.ready && !window.err; i++) await new Promise((r) => setTimeout(r, 100));
+  if (window.err || !window.ready) return fail('Nag-error ang engine: ' + (window.err || 'hindi nag-ready'));
+  const FPS = window.FPS || 30, TOTAL = qs.get('frames') ? Math.min(+qs.get('frames'), window.TOTAL) : window.TOTAL;
+
+  // audio (mix.wav = tapos na mix mula sa mix.py + finish gain)
+  let abuf = null;
+  try {
+    const r = await fetch('mix.wav'); if (!r.ok) throw new Error(r.status);
+    abuf = await new OfflineAudioContext(2, 1, 48000).decodeAudioData(await r.arrayBuffer());
+  } catch (e) { console.log('audio load failed', e); }
+
+  const vcodec = await MB.getFirstEncodableVideoCodec(['avc', 'hevc', 'vp9', 'av1'], { width: W, height: Hh, quality: MB.QUALITY_HIGH, frameRate: FPS });
+  if (!vcodec) return fail('Walang video encoder na tumatanggap ng ' + W + 'x' + Hh + ' sa device na ito. Subukan ang 720p.');
+  const acodec = abuf ? await MB.getFirstEncodableAudioCodec(['aac', 'opus'], { numberOfChannels: 2, sampleRate: 48000 }) : null;
+
+  const target = new MB.BufferTarget();
+  const output = new MB.Output({ format: new MB.Mp4OutputFormat({ fastStart: 'in-memory' }), target });
+  const vsrc = new MB.CanvasSource(canvas, { codec: vcodec, quality: MB.QUALITY_HIGH, keyFrameInterval: 2 });
+  output.addVideoTrack(vsrc, { frameRate: FPS });
+  let asrc = null;
+  if (abuf && acodec) { asrc = new MB.AudioBufferSource({ codec: acodec, bitrate: 192000 }); output.addAudioTrack(asrc); }
+  await output.start();
+  if (asrc) await asrc.add(abuf);
+
+  const view = $('view'), vg = view.getContext('2d'); const t0 = performance.now();
+  let n = 0;
+  for (let f = 0; f < TOTAL && !stop; f++) {
+    window.renderFrame(f);
+    await vsrc.add(f / FPS, 1 / FPS);   // kinukuha agad ang canvas pagkatapos ng render
+    n++;
+    if (f % 3 === 0) {
+      vg.drawImage(canvas, 0, 0, view.width, view.height);
+      const el = (performance.now() - t0) / 1000, per = el / n, left = per * (TOTAL - n);
+      $('bar').value = n / TOTAL;
+      log(`Frame ${n}/${TOTAL}   ${per.toFixed(2)} s bawat frame\nNatitira ~${Math.floor(left / 60)}m ${Math.round(left % 60)}s   [${vcodec}${acodec ? ' + ' + acodec : ', walang audio'}]` +
+        (n === 12 && per > 1.5 && W >= 1080 ? '\nMabagal sa 1080p. Pwedeng ihinto at piliin ang 720p.' : ''));
+      await new Promise((r) => setTimeout(r));
+    }
+  }
+  if (stop) { try { await output.cancel(); } catch (e) {} wake?.release?.(); $('setup').hidden = false; $('run').hidden = true; return log('Huminto.'); }
+  log('Tinatapos ang MP4...');
+  await output.finalize();
+  wake?.release?.();
+  const blob = new Blob([target.buffer], { type: 'video/mp4' }); const url = URL.createObjectURL(blob);
+  $('out').src = url; $('dl').href = url; $('done').hidden = false; $('run').hidden = true;
+  const file = new File([blob], 'short.mp4', { type: 'video/mp4' });
+  $('share').onclick = async () => { try { if (navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file] }); else $('dl').click(); } catch (e) {} };
+  window.__result = { ok: true, bytes: blob.size, frames: n, vcodec, acodec, w: W, h: Hh, secPerFrame: (performance.now() - t0) / 1000 / n };
+  window.__blob = blob;
+  console.log('DONE ' + JSON.stringify(window.__result));
+}
+$('go').onclick = () => run().catch((e) => fail('Error: ' + (e?.message || e)));
+$('stop').onclick = () => { stop = true; };
+if (qs.get('auto') && !bad) $('go').click();
+</script></body></html>
