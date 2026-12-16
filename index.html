@@ -92,7 +92,49 @@ async function run() {
 
   const target = new MB.BufferTarget();
   const output = new MB.Output({ format: new MB.Mp4OutputFormat({ fastStart: 'in-memory' }), target });
-  const vsrc = new MB.CanvasSource(canvas, { codec: vcodec, quality: MB.QUALITY_HIGH, keyFrameInterval: 2 });
+
+  // Load burned-in Tagalog captions (if present in pack)
+  let CAPS = [];
+  try { CAPS = (await import('./captions_data.js')).default || []; } catch (e) {}
+  const comp = document.createElement('canvas'); comp.width = W; comp.height = Hh;
+  const cg = comp.getContext('2d');
+  const drawOverlay = (f) => {
+    cg.clearRect(0, 0, W, Hh);
+    cg.drawImage(canvas, 0, 0, W, Hh);
+    // 1. Distinct warm golden-sepia radial vignette during flashback (f 1650..2470)
+    if (f >= 1650 && f <= 2470) {
+      const vg2 = cg.createRadialGradient(W * 0.5, Hh * 0.45, W * 0.25, W * 0.5, Hh * 0.5, Hh * 0.65);
+      vg2.addColorStop(0, 'rgba(255, 200, 120, 0.06)');
+      vg2.addColorStop(0.7, 'rgba(180, 110, 40, 0.14)');
+      vg2.addColorStop(1, 'rgba(65, 36, 12, 0.46)');
+      cg.fillStyle = vg2;
+      cg.fillRect(0, 0, W, Hh);
+    }
+    // 2. Clean centered burned-in Tagalog captions (9:16 lower-safe zone)
+    let cap = null;
+    for (let i = CAPS.length - 1; i >= 0; i--) { if (f >= CAPS[i].a && f <= CAPS[i].b) { cap = CAPS[i]; break; } }
+    if (cap) {
+      const sc = W / 720;
+      const fs = Math.round((cap.hi ? 44 : 40) * sc);
+      cg.save();
+      cg.font = `900 ${fs}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+      cg.textAlign = 'center';
+      cg.textBaseline = 'middle';
+      cg.lineJoin = 'round';
+      const y = Hh * 0.825;
+      cg.shadowColor = 'rgba(0,0,0,0.65)';
+      cg.shadowBlur = Math.round(10 * sc);
+      cg.shadowOffsetY = Math.round(3 * sc);
+      cg.lineWidth = Math.round(9 * sc);
+      cg.strokeStyle = 'rgba(16, 14, 24, 0.92)';
+      cg.strokeText(cap.t, W / 2, y);
+      cg.fillStyle = cap.hi ? '#ffe27a' : '#ffffff';
+      cg.fillText(cap.t, W / 2, y);
+      cg.restore();
+    }
+  };
+
+  const vsrc = new MB.CanvasSource(comp, { codec: vcodec, quality: MB.QUALITY_HIGH, keyFrameInterval: 2 });
   output.addVideoTrack(vsrc, { frameRate: FPS });
   let asrc = null;
   if (abuf && acodec) { asrc = new MB.AudioBufferSource({ codec: acodec, bitrate: 192000 }); output.addAudioTrack(asrc); }
@@ -103,10 +145,11 @@ async function run() {
   let n = 0;
   for (let f = 0; f < TOTAL && !stop; f++) {
     window.renderFrame(f);
-    await vsrc.add(f / FPS, 1 / FPS);   // kinukuha agad ang canvas pagkatapos ng render
+    drawOverlay(f);
+    await vsrc.add(f / FPS, 1 / FPS);   // kinukuha agad ang composited canvas (3D + flashback glow + captions)
     n++;
     if (f % 3 === 0) {
-      vg.drawImage(canvas, 0, 0, view.width, view.height);
+      vg.drawImage(comp, 0, 0, view.width, view.height);
       const el = (performance.now() - t0) / 1000, per = el / n, left = per * (TOTAL - n);
       $('bar').value = n / TOTAL;
       log(`Frame ${n}/${TOTAL}   ${per.toFixed(2)} s bawat frame\nNatitira ~${Math.floor(left / 60)}m ${Math.round(left % 60)}s   [${vcodec}${acodec ? ' + ' + acodec : ', walang audio'}]` +

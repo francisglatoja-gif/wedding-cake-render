@@ -3901,6 +3901,17 @@ const CC_PINOY_CAST = {
     stubble: true,
   },
 
+  // 1b. Kuya Miko (Bare helmet — flashback before Mika ties the yellow ribbon!)
+  kuyaMikoBare: {
+    tunic: "#2b7a56",
+    skin: "#c68b5e",
+    hair: "#1f1916",
+    riderHelmet: { shell: "#236b48", stripe: "#f2c14e", visor: "#1d2733", yellowRibbon: false },
+    jacket: { zip: "#1a232b", stripe: "#f2c14e", collar: "#1e593e", badge: "#f2c14e" },
+    noBelt: true,
+    stubble: true,
+  },
+
   // 2. Ate Mika — Gen-Z Working Girl / Flashback
   ateMika: {
     tunic: "#de637c",
